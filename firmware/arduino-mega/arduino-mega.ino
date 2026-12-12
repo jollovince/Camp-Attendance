@@ -1,8 +1,10 @@
 
 #include <SPI.h>
-#include <MFRC522.h>
+// Local copy of MFRC522 1.4.12 with a slower SPI clock (see src/MFRC522/MFRC522.h).
+#include "src/MFRC522/MFRC522.h"
 #include <Adafruit_Fingerprint.h>
 #include "lcd_status.h"
+#include "buzzer.h"
 
 // ========================================
 // CAMP OF COFFEE EMPLOYEE TRACKING SYSTEM
@@ -50,6 +52,7 @@ void setup() {
 
   // Communication with ESP32
   Serial1.begin(9600);
+  buzzerBegin();
   beginStatusLcd();
 
   Serial.println();
@@ -88,6 +91,7 @@ void setup() {
   } else {
     Serial.println("ERROR: AS608 Not Detected!");
     lcdStatus(F("Sensor error"), F("Check AS608"));
+    beepError();
   }
 
   Serial.println();
@@ -158,6 +162,7 @@ void checkRFID() {
     Serial.println("RFID card is not registered.");
     Serial.println("Tap a registered card.");
     lcdStatus(F("Card not found"), F("Tap valid card"), RFID_COOLDOWN);
+    beepError();
     return;
   }
 
@@ -165,6 +170,7 @@ void checkRFID() {
   Serial.println("Place your registered finger on AS608.");
   Serial.println("You have 30 seconds.");
   lcdStatus(F("RFID verified"), F("Place finger"));
+  beepCardRead();
 
   bool verified = verifyFingerprint();
 
@@ -202,6 +208,7 @@ void checkRFID() {
     Serial.println(attendanceData);
     Serial.println("UART message sent.");
     lcdStatus(F("ID verified"), F("Sent to ESP32"), RFID_COOLDOWN);
+    beepSuccess();
 
   } else {
     Serial.println();
@@ -210,6 +217,7 @@ void checkRFID() {
     Serial.println("Fingerprint verification failed.");
     Serial.println("==============================");
     lcdStatus(F("Not verified"), F("Tap RFID again"), RFID_COOLDOWN);
+    beepError();
   }
 
   lastRFIDScan = millis();

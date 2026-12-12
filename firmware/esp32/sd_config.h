@@ -1,12 +1,15 @@
 #pragma once
 
-// SD backup is deferred by user request. Keep cloud uploads independent of SD.
-// The existing persistent ESP32 NVS queue remains enabled.
+// microSD module on its own SPI bus (HSPI), separate from the TFT's VSPI bus.
+// Wiring verified with firmware/tests/sd_test on 2026-11-21:
+//   CS G13, SCK G14, MOSI G33, MISO G32, GND right-column GND, VCC Mega 5V.
+// The card is best-effort: if it is missing or fails, cloud upload and the
+// 20-event flash queue keep working, and the display shows an SD warning.
 #ifndef CAMP_SD_BACKUP_ENABLED
-#define CAMP_SD_BACKUP_ENABLED 0
+#define CAMP_SD_BACKUP_ENABLED 1
 #endif
 
 constexpr int SD_BACKUP_CS = 13;
-constexpr int SD_BACKUP_SCK = 18;
-constexpr int SD_BACKUP_MISO = 19;
-constexpr int SD_BACKUP_MOSI = 23;
+constexpr int SD_BACKUP_SCK = 14;
+constexpr int SD_BACKUP_MISO = 32;
+constexpr int SD_BACKUP_MOSI = 33;

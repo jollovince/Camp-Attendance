@@ -1,0 +1,63 @@
+/* Dark theme. theme.tsx always sets <html data-theme>, so every rule keys off [data-theme="dark"].
+   Same olive brand, lifted for contrast on a deep olive-black ground. Load after brand.css. */
+:root[data-theme="dark"] {
+  --brand-olive: #b4bf7a;
+  --brand-olive-dark: #d3dba6;
+  --brand-olive-light: #2c321e;
+  --brand-ink: #e8ebdb;
+  --brand-muted: #a5ac93;
+  --brand-border: #343a29;
+  --brand-paper: #14170e;
+  --brand-white: #1c2015;
+  color-scheme: dark;
+}
+:root[data-theme="dark"] body { background: var(--brand-paper); }
+
+/* Surfaces that style.css paints with literal light colors */
+:root[data-theme="dark"] .metrics,
+:root[data-theme="dark"] .panel { background: var(--brand-white); }
+:root[data-theme="dark"] nav button:hover,
+:root[data-theme="dark"] .sidebottom > button:hover { background: #262b1c; }
+:root[data-theme="dark"] .sidebar-note,
+:root[data-theme="dark"] th,
+:root[data-theme="dark"] .timezone { background: #20251a; }
+:root[data-theme="dark"] .avatar { background: #262b1c; }
+:root[data-theme="dark"] .footdivider { color: #4a5140; }
+:root[data-theme="dark"] .metrics article { border-color: var(--brand-border); }
+
+/* Accent fills: dark text on the lifted olive */
+:root[data-theme="dark"] .primary { color: #16190f; }
+:root[data-theme="dark"] .feature,
+:root[data-theme="dark"] .login > section { background: #262c19; color: #eef1e2; }
+:root[data-theme="dark"] .feature h2,
+:root[data-theme="dark"] .login section h1 { color: #f4f6ea; }
+:root[data-theme="dark"] .featuretag,
+:root[data-theme="dark"] .feature p,
+:root[data-theme="dark"] .feature button,
+:root[data-theme="dark"] .login section p { color: #c9d0b4; }
+:root[data-theme="dark"] .vcard { background: #2a3020; box-shadow: 0 12px 35px #00000066; }
+
+/* Messages */
+:root[data-theme="dark"] .error { background: #3a2219; border-color: #6b3a28; color: #f2b49a; }
+:root[data-theme="dark"] .enrollment-instruction,
+:root[data-theme="dark"] .registration-success { background: #2c321e; color: #dfe6c2; }
+
+/* The logo keeps its own white background; soften its edge on dark */
+:root[data-theme="dark"] .sidebar-logo,
+:root[data-theme="dark"] .login-logo { border-radius: 8px; }
+
+/* Theme switch */
+.theme-toggle.floating {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 20;
+  padding: 8px 12px;
+  border: 1px solid var(--brand-border);
+  border-radius: 6px;
+  background: var(--brand-white);
+  color: var(--brand-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.theme-toggle.floating:hover { background: var(--brand-olive-light); }

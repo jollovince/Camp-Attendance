@@ -21,7 +21,7 @@ Deno.serve(async (request: Request) => {
   const url=Deno.env.get('SUPABASE_URL'),key=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if(!url||!key)return reply({error:'Service unavailable'},503);
   const client=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
-  const {data,error}=await client.rpc('ingest_device_event',{p_device_id:scan.deviceId,p_token_hash:tokenHash,p_event_id:scan.eventId,p_rfid_uid:scan.rfidUid,p_fingerprint_id:scan.fingerprintTemplateId});
+  const {data,error}=await client.rpc('ingest_device_event',{p_device_id:scan.deviceId,p_token_hash:tokenHash,p_event_id:scan.eventId,p_rfid_uid:scan.rfidUid,p_fingerprint_id:scan.fingerprintTemplateId,p_captured_at:scan.capturedAt??null});
   if(error||!data)return reply({error:'Service unavailable; retry the same event ID'},503);
   const {status,...receipt}=data;
   return reply(receipt,status);

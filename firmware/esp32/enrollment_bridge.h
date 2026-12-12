@@ -63,7 +63,7 @@ bool handleEnrollmentLine(const char *line) {
  return true;
 }
 void pollEnrollment() {
- if(!enrollmentStorageReady || (long)(millis()-nextEnrollmentPoll)<0 || WiFi.status()!=WL_CONNECTED || time(nullptr)<1700000000)return;
+ if(!enrollmentStorageReady || (long)(millis()-nextEnrollmentPoll)<0 || WiFi.status()!=WL_CONNECTED || !Clock::networkTimeReady())return;
  nextEnrollmentPoll=millis()+ENROLLMENT_POLL_MS;
  if(!strlen(INGEST_URL)||strlen(DEVICE_TOKEN)<32)return;
  String endpoint=INGEST_URL;const int slash=endpoint.lastIndexOf('/');if(slash<8||!endpoint.startsWith("https://"))return;

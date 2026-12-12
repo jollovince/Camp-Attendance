@@ -13,6 +13,11 @@ unsigned long lcdReturnAt = 0;
 
 void lcdStatus(const __FlashStringHelper *first, const __FlashStringHelper *second, unsigned long holdMs = 0) {
   lcdReturnAt = holdMs ? millis() + holdMs : 0;
+  // Mirror every prompt to the ESP32, which shows it full-screen on the TFT.
+  Serial1.print(F("LCD,"));
+  Serial1.print(first);
+  Serial1.print('|');
+  Serial1.println(second);
   if (!statusLcd) return;
   statusLcd->setCursor(0, 0);
   statusLcd->print(F("                "));

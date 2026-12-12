@@ -2,7 +2,16 @@
 // Credentials stay in memory and are never included in logs or saved files.
 const {Entry,findCredentials}=require('@napi-rs/keyring');
 const projectRef='yrqfqvrgbsssuigxkbrc';
+// Preferred: a personal access token of the attendance474 Supabase account, saved in the
+// git-ignored .local/supabase-access-token.txt (or SUPABASE_ATTENDANCE_TOKEN). This keeps the
+// project working while the Supabase CLI is logged in to a different account.
+function projectToken(){
+ if(process.env.SUPABASE_ATTENDANCE_TOKEN)return process.env.SUPABASE_ATTENDANCE_TOKEN.trim();
+ try{return require('node:fs').readFileSync(require('node:path').join(__dirname,'../.local/supabase-access-token.txt'),'utf8').trim()||null}catch{return null}
+}
 function credential(){
+ const own=projectToken();
+ if(own){if(!/^sbp_/.test(own))throw Error('.local/supabase-access-token.txt must contain a Supabase personal access token (starts with sbp_).');return own}
  let value=null;
  try{value=new Entry('Supabase CLI','supabase').getPassword()}catch{}
  if(!value){const matches=findCredentials('Supabase CLI','Supabase CLI:supabase');value=matches.find(c=>c.account==='supabase')?.password}

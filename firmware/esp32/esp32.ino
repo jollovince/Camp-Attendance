@@ -8,14 +8,29 @@
 #include "uart_protocol.h"
 #include "sd_backup.h"
 #include "wifi_setup.h"
+#include "clock.h"
+#include "display.h"
+#include "recent_scans.h"
+
+// Send the RTC/NTP capture time to the server (accepted by ingest-attendance since the
+// 2026-11-21 attendance rules). Set to 0 only if talking to an older server.
+#ifndef SEND_CAPTURED_AT
+#define SEND_CAPTURED_AT 1
+#endif
 
 HardwareSerial MegaSerial(2);
 Preferences storage;
 constexpr uint8_t QUEUE_CAPACITY = 20;
+
+// Version 1 layout (firmware before the RTC): kept only to migrate saved scans.
+struct PendingEventV1 { char eventId[49]; char uid[30]; uint16_t fingerprintId; };
+struct DurableQueueV1 { uint32_t version; uint8_t count; PendingEventV1 events[QUEUE_CAPACITY]; };
+
 struct PendingEvent {
   char eventId[49];
   char uid[30];
   uint16_t fingerprintId;
+  uint32_t capturedAt; // UTC seconds; 0 = clock was not set at capture
 };
 struct DurableQueue {
   uint32_t version;
@@ -23,9 +38,6 @@ struct DurableQueue {
   PendingEvent events[QUEUE_CAPACITY];
 };
 DurableQueue pending{};
-// Runtime journal markers deliberately stay outside the existing NVS blob:
-// queued events written by the deployed firmware remain readable after update.
-bool sdArchived[QUEUE_CAPACITY]{};
 bool storageReady = false;
 char inputLine[192];
 size_t inputSize = 0;
@@ -33,6 +45,30 @@ bool discardLine = false;
 unsigned long nextUpload = 0;
 uint32_t retryDelay = 2000;
 #include "enrollment_bridge.h"
+
+bool persistQueue(const DurableQueue &next);
+
+// USB command FACTORY_RESET_CONFIRM: fresh start for this terminal. Clears queued scans,
+// the per-card memory, enrollment state and the SD files. Keeps the Wi-Fi settings.
+void factoryReset() {
+  DurableQueue empty{};
+  empty.version = 2;
+  const bool queueCleared = persistQueue(empty);
+  RecentScans::clear();
+  EnrollmentState none{};
+  none.version = 1;
+  saveEnrollment(none);
+  megaEnrollmentConfirmed = false; firstEnrollmentCommand = 0; lastEnrollmentCommand = 0;
+#if CAMP_SD_BACKUP_ENABLED
+  if (sdAvailable()) {
+    for (const char *path : {"/attendance.csv", "/pending_overflow.csv", "/pending_overflow.tmp", "/camp_sd_test.txt"})
+      if (SD.exists(path)) Serial.printf("SD: removed %s: %s\n", path, SD.remove(path) ? "yes" : "FAILED");
+    AttendanceBackup::overflowCount = 0;
+  } else Serial.println("SD not available: card files were NOT cleared.");
+#endif
+  Serial.printf("FACTORY RESET DONE (queue %s). Wi-Fi settings kept.\n", queueCleared ? "cleared" : "NOT cleared");
+  Ui::showStatus("Reset complete", "All saved scans cleared", Ui::NEUTRAL, 3000);
+}
 
 void readConsole() {
   static char command[24];
@@ -43,6 +79,7 @@ void readConsole() {
     if (ch == '\n') {
       command[length] = '\0';
       if (strcmp(command, "SD_STATUS") == 0) printSdBackupStatus();
+      else if (strcmp(command, "FACTORY_RESET_CONFIRM") == 0) factoryReset();
       length = 0;
     } else if (length < sizeof(command) - 1) command[length++] = ch;
     else length = 0;
@@ -50,7 +87,7 @@ void readConsole() {
 }
 
 bool persistQueue(const DurableQueue &next) {
-  if (!storageReady || storage.putBytes("queue-v1", &next, sizeof(next)) != sizeof(next)) {
+  if (!storageReady || storage.putBytes("queue-v2", &next, sizeof(next)) != sizeof(next)) {
     Serial.println("ERROR: Could not persist queue. Event has NOT been acknowledged.");
     return false;
   }
@@ -58,31 +95,67 @@ bool persistQueue(const DurableQueue &next) {
   return true;
 }
 
+uint32_t waitingCount() { return pending.count + sdOverflowCount(); }
+
+bool inFlashQueue(const char *eventId) {
+  for (uint8_t i = 0; i < pending.count; i++) if (strcmp(pending.events[i].eventId, eventId) == 0) return true;
+  return false;
+}
+
 void acceptLine(const char *line) {
+  if (strncmp(line, "LCD,", 4) == 0) { Ui::megaText(line); return; }
   if (handleEnrollmentLine(line)) return;
   HardwareScan scan{};
   if (!parseHardwareScan(line, scan)) {
     Serial.println("UART rejected: malformed verification message.");
     return;
   }
-  if (pending.count >= QUEUE_CAPACITY) {
-    Serial.println("ERROR: Queue full. Scan NOT saved. Stop scanning until upload recovers.");
-    MegaSerial.println("QUEUE_FULL");
-    return;
-  }
-  DurableQueue next = pending;
-  PendingEvent &event = next.events[next.count];
+  PendingEvent event{};
   snprintf(event.eventId, sizeof(event.eventId), "%08lx%08lx%08lx%08lx",
     (unsigned long)esp_random(), (unsigned long)esp_random(),
     (unsigned long)esp_random(), (unsigned long)esp_random());
   strlcpy(event.uid, scan.uid, sizeof(event.uid));
   event.fingerprintId = scan.fingerprintId;
-  next.count++;
-  if (!persistQueue(next)) return;
-  sdArchived[pending.count - 1] = writeSdBackup(event.eventId, event.uid, event.fingerprintId, "captured");
-  Serial.printf("UART verified event saved. Pending: %u. Waiting for server receipt.\n", pending.count);
-  // The current Mega does not consume these transport acknowledgements.
+  event.capturedAt = Clock::timeValid() ? (uint32_t)time(nullptr) : 0;
+
+  uint32_t previousScan = 0;
+  const RecentScans::Result kind = RecentScans::classify(event.uid, event.capturedAt, previousScan);
+  if (kind == RecentScans::DUPLICATE) {
+    Serial.printf("Scan NOT recorded: card %s was already scanned within 5 minutes.\n", event.uid);
+    MegaSerial.println("DUPLICATE");
+    Ui::alreadyRecorded((time_t)previousScan);
+    return;
+  }
+
+  // Keep upload order: once scans spill to the SD card, new scans follow them there.
+  bool stored = false;
+  if (pending.count < QUEUE_CAPACITY && sdOverflowCount() == 0) {
+    DurableQueue next = pending;
+    next.events[next.count++] = event;
+    stored = persistQueue(next);
+  }
+#if CAMP_SD_BACKUP_ENABLED
+  if (!stored) stored = AttendanceBackup::overflowPush(event.eventId, event.uid, event.fingerprintId, event.capturedAt);
+  if (!stored && pending.count < QUEUE_CAPACITY) { // SD failed but flash has room
+    DurableQueue next = pending;
+    next.events[next.count++] = event;
+    stored = persistQueue(next);
+  }
+#endif
+  if (!stored) {
+    Serial.println("ERROR: Storage full. Scan NOT saved. Stop scanning until upload recovers.");
+    MegaSerial.println("QUEUE_FULL");
+    Ui::showStatus("Not saved", "Storage full - call admin", Ui::BAD, 4000);
+    return;
+  }
+#if CAMP_SD_BACKUP_ENABLED
+  Ui::setSdProblem(!writeSdBackup(event.eventId, event.uid, event.fingerprintId, "captured", event.capturedAt));
+#endif
+  Serial.printf("UART verified event saved. Waiting for upload: %lu.\n", (unsigned long)waitingCount());
   MegaSerial.print("QUEUED,"); MegaSerial.println(event.eventId);
+  RecentScans::remember(event.uid, event.capturedAt, kind);
+  Ui::attendanceSaved((time_t)event.capturedAt, WiFi.status() != WL_CONNECTED,
+                      kind == RecentScans::TIME_IN ? 0 : kind == RecentScans::TIME_OUT ? 1 : 2);
 }
 
 void readMega() {
@@ -100,24 +173,45 @@ void readMega() {
   }
 }
 
-void uploadOldest() {
-  if (!pending.count) return;
-  if (!sdArchived[0]) {
-    const PendingEvent &head = pending.events[0];
-    sdArchived[0] = writeSdBackup(head.eventId, head.uid, head.fingerprintId, "pending_recovered");
-    if (!sdArchived[0]) { nextUpload = millis() + 10000; return; }
+// Moves the oldest SD-overflow scan into the flash queue whenever a slot frees up.
+void refillFromOverflow() {
+#if CAMP_SD_BACKUP_ENABLED
+  static unsigned long nextTry = 0;
+  if (pending.count >= QUEUE_CAPACITY || !sdOverflowCount() || (long)(millis() - nextTry) < 0) return;
+  nextTry = millis() + 200;
+  PendingEvent event{};
+  if (!AttendanceBackup::overflowPeek(event.eventId, sizeof(event.eventId), event.uid, sizeof(event.uid),
+                                      event.fingerprintId, event.capturedAt) ||
+      strlen(event.eventId) != 32 || !event.fingerprintId) {
+    nextTry = millis() + 10000;
+    return;
   }
-  if (!pending.count || WiFi.status() != WL_CONNECTED || time(nullptr) < 1700000000) return;
+  if (!inFlashQueue(event.eventId)) {
+    DurableQueue next = pending;
+    next.events[next.count++] = event;
+    if (!persistQueue(next)) { nextTry = millis() + 10000; return; }
+  }
+  // If this fails the scan stays in both places; the same event ID uploads only once.
+  if (!AttendanceBackup::overflowPop()) nextTry = millis() + 10000;
+#endif
+}
+
+void uploadOldest() {
+  if (!pending.count || WiFi.status() != WL_CONNECTED || !Clock::networkTimeReady()) return;
   if (strlen(INGEST_URL) == 0 || strlen(DEVICE_TOKEN) < 32) return;
   if (!String(INGEST_URL).startsWith("https://")) {
     Serial.println("ERROR: Ingestion URL must use verified HTTPS.");
     nextUpload = millis() + 60000;
     return;
   }
-  const PendingEvent &event = pending.events[0];
+  const PendingEvent event = pending.events[0];
   String body = "{\"version\":1,\"deviceId\":\"" + String(DEVICE_ID) +
     "\",\"eventId\":\"" + event.eventId + "\",\"rfidUid\":\"" + event.uid +
-    "\",\"fingerprintTemplateId\":" + String(event.fingerprintId) + "}";
+    "\",\"fingerprintTemplateId\":" + String(event.fingerprintId);
+#if SEND_CAPTURED_AT
+  if (event.capturedAt) body += ",\"capturedAt\":" + String(event.capturedAt);
+#endif
+  body += "}";
   NetworkClientSecure tls;
   tls.useBuiltinCACertBundle();
   tls.setHandshakeTimeout(8);
@@ -129,22 +223,37 @@ void uploadOldest() {
   http.addHeader("Content-Type", "application/json");
   http.addHeader("Authorization", String("Bearer ") + DEVICE_TOKEN);
   const int status = http.POST(body);
-  const String receipt = status == 200 || status == 201 ? http.getString() : "";
+  const String receipt = status > 0 ? http.getString() : "";
   http.end();
-  if ((status == 200 || status == 201) && receipt.indexOf(String(event.eventId)) >= 0) {
-    if (!writeSdBackup(event.eventId, event.uid, event.fingerprintId, "server_confirmed")) {
-      // The server may have committed; retain the same ID for an idempotent retry.
-      nextUpload = millis() + 10000;
+  // A card/finger the server does not know will never be accepted. Park it in the SD
+  // journal for the admin, then let the scans behind it upload. Without a working SD
+  // card it stays at the head of the queue so nothing is lost.
+  const bool mappingRejected = status == 403 && receipt.indexOf("mapping") >= 0;
+  if (mappingRejected) {
+    Serial.printf("SERVER REJECTED card %s / finger %u: not registered online.\n", event.uid, event.fingerprintId);
+#if CAMP_SD_BACKUP_ENABLED
+    if (writeSdBackup(event.eventId, event.uid, event.fingerprintId, "rejected_mapping", event.capturedAt)) {
+      DurableQueue next = pending;
+      for (uint8_t i = 1; i < next.count; i++) next.events[i - 1] = next.events[i];
+      memset(&next.events[--next.count], 0, sizeof(PendingEvent));
+      if (persistQueue(next)) Serial.println("Rejected scan saved to SD (/attendance.csv, rejected_mapping) and removed from the upload queue.");
+      retryDelay = 2000;
+      nextUpload = millis() + retryDelay;
       return;
     }
+    Serial.println("SD unavailable: rejected scan kept in the queue so it is not lost.");
+#endif
+  }
+  if ((status == 200 || status == 201) && receipt.indexOf(String(event.eventId)) >= 0) {
     DurableQueue next = pending;
     for (uint8_t i = 1; i < next.count; i++) next.events[i - 1] = next.events[i];
     memset(&next.events[--next.count], 0, sizeof(PendingEvent));
     if (persistQueue(next)) {
-      for (uint8_t i = 1; i < QUEUE_CAPACITY; i++) sdArchived[i - 1] = sdArchived[i];
-      sdArchived[QUEUE_CAPACITY - 1] = false;
-      Serial.printf("SERVER CONFIRMED: event stored (HTTP %d). Pending: %u\n", status, pending.count);
+      Serial.printf("SERVER CONFIRMED: event stored (HTTP %d). Waiting: %lu\n", status, (unsigned long)waitingCount());
       MegaSerial.println("SERVER_CONFIRMED");
+#if CAMP_SD_BACKUP_ENABLED
+      writeSdBackup(event.eventId, event.uid, event.fingerprintId, "server_confirmed", event.capturedAt); // best-effort log
+#endif
     }
     retryDelay = 2000;
   } else {
@@ -157,33 +266,68 @@ void uploadOldest() {
   nextUpload = millis() + retryDelay;
 }
 
+void loadQueue() {
+  pending.version = 2;
+  if (!storageReady) return;
+  if (storage.isKey("queue-v2")) {
+    DurableQueue saved{};
+    const size_t bytes = storage.getBytes("queue-v2", &saved, sizeof(saved));
+    if (bytes == sizeof(saved) && saved.version == 2 && saved.count <= QUEUE_CAPACITY) pending = saved;
+    else { storageReady = false; Serial.println("ERROR: Queue corrupt; storage preserved for recovery."); }
+    return;
+  }
+  if (storage.isKey("queue-v1")) {
+    DurableQueueV1 old{};
+    const size_t bytes = storage.getBytes("queue-v1", &old, sizeof(old));
+    if (bytes != sizeof(old) || old.version != 1 || old.count > QUEUE_CAPACITY) {
+      storageReady = false; Serial.println("ERROR: Old queue corrupt; storage preserved for recovery."); return;
+    }
+    DurableQueue migrated{};
+    migrated.version = 2;
+    migrated.count = old.count;
+    for (uint8_t i = 0; i < old.count; i++) {
+      strlcpy(migrated.events[i].eventId, old.events[i].eventId, sizeof(migrated.events[i].eventId));
+      strlcpy(migrated.events[i].uid, old.events[i].uid, sizeof(migrated.events[i].uid));
+      migrated.events[i].fingerprintId = old.events[i].fingerprintId;
+      migrated.events[i].capturedAt = 0; // capture time was not recorded by the old firmware
+    }
+    if (persistQueue(migrated)) { storage.remove("queue-v1"); Serial.printf("Migrated %u saved scans to queue v2.\n", migrated.count); }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   MegaSerial.setRxBufferSize(8192);
   MegaSerial.begin(9600, SERIAL_8N1, 16, 17);
-  pending.version = 1;
+  Ui::begin();
+  Clock::begin();
   storageReady = storage.begin("camp-attend", false);
-  if (storageReady && storage.isKey("queue-v1")) {
-    DurableQueue saved{};
-    const size_t bytes = storage.getBytes("queue-v1", &saved, sizeof(saved));
-    if (bytes == sizeof(saved) && saved.version == 1 && saved.count <= QUEUE_CAPACITY) pending = saved;
-    else { storageReady = false; Serial.println("ERROR: Queue corrupt; storage preserved for recovery."); }
-  }
-  Serial.println("ESP32 ATTENDANCE BRIDGE READY - UART RX16/TX17 at 9600");
+  loadQueue();
+  RecentScans::begin();
+  Serial.println("ESP32 ATTENDANCE BRIDGE READY - UART RX16/TX17 at 9600, TFT, SD");
   Serial.printf("Restored pending events: %u\n", pending.count);
   if (!strlen(INGEST_URL)) Serial.println("CLOUD NOT CONFIGURED: UART events will be saved locally only.");
   beginSdBackup();
   beginEnrollmentBridge();
   beginWifiConnection();
-  configTime(0, 0, "time.google.com", "pool.ntp.org");
+  configTzTime("PHT-8", "time.google.com", "pool.ntp.org");
+  Ui::requestIdle();
 }
 
 void loop() {
   readMega();
   readConsole();
   pollWifiConnection();
+  Clock::poll();
+  refillFromOverflow();
   if ((long)(millis() - nextUpload) >= 0) uploadOldest();
   pollEnrollment();
+#if CAMP_SD_BACKUP_ENABLED
+  static unsigned long nextSdCheck = 0;
+  if ((long)(millis() - nextSdCheck) >= 0) { nextSdCheck = millis() + 10000; Ui::setSdProblem(!sdAvailable()); }
+#endif
+  Ui::setNetwork(WiFi.status() == WL_CONNECTED, setupActive);
+  Ui::setPending(waitingCount());
+  Ui::poll();
   delay(5);
 }
-

@@ -20,8 +20,9 @@ bool readMapping(uint8_t index,CardMapping &m) {
  EEPROM.get(index*sizeof(m),m);
  return m.marker==0xA7 && m.job[36]==0 && m.uid[29]==0 && m.fingerId>=2 && m.checksum==mappingChecksum(m);
 }
+// Only enrolled cards are accepted. The original prototype card (REGISTERED_UID) was
+// retired in the 2026-11-21 fresh-start reset; enroll it again from the website if needed.
 uint16_t cardFinger(const String &uid) {
- if(uid==REGISTERED_UID)return REGISTERED_FINGER_ID;
  CardMapping m;
  for(uint8_t i=0;i<MAPPING_LIMIT;i++)if(readMapping(i,m)&&uid==m.uid)return m.fingerId;
  return 0;
@@ -114,6 +115,18 @@ void enrollEmployee(const char *job) {
  if(!readMapping(freeRecord,checked)){enrollmentFailure(job,F("LOCAL_SAVE_FAILED"));return;}
  enrollmentDone(checked);lastRFIDScan=millis();
 }
+// USB-only command FACTORY_RESET_CONFIRM: deletes every fingerprint in the AS608 and every
+// saved card mapping in EEPROM. Used once for the 2026-11-21 fresh start.
+void factoryResetHardware() {
+ Serial.println(F("FACTORY RESET: clearing fingerprint sensor and saved cards..."));
+ const uint8_t sensor=fingerprintReady?finger.emptyDatabase():0xFF;
+ for(int address=0;address<(int)(MAPPING_LIMIT*sizeof(CardMapping));address++)EEPROM.update(address,0xFF);
+ Serial.println(F("Saved cards: cleared."));
+ Serial.print(F("Fingerprint sensor: "));
+ Serial.println(sensor==FINGERPRINT_OK?F("cleared."):F("NOT cleared. Check the AS608, then run FACTORY_RESET_CONFIRM again."));
+ if(sensor==FINGERPRINT_OK)lcdStatus(F("Reset complete"),F("All cleared"),2000);
+ else lcdStatus(F("Sensor error"),F("Check AS608"),2000);
+}
 struct EnrollmentCommandReader { char line[64]; uint8_t size=0; bool discard=false; };
 void readEnrollmentCommands(Stream &port,EnrollmentCommandReader &reader) {
  char *line=reader.line;uint8_t &size=reader.size;bool &discard=reader.discard;
@@ -121,6 +134,7 @@ void readEnrollmentCommands(Stream &port,EnrollmentCommandReader &reader) {
   char c=port.read();if(c=='\r')continue;
   if(c=='\n'){
    line[size]=0;
+   if(!discard && &port==&Serial && strcmp(line,"FACTORY_RESET_CONFIRM")==0)factoryResetHardware();
    if(!discard && size==43 && strncmp(line,"ENROLL,",7)==0){
     bool valid=true;for(uint8_t i=0;i<36;i++){const char ch=line[7+i];const bool dash=i==8||i==13||i==18||i==23;if(dash?ch!='-':!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')))valid=false;}
     if(valid){
