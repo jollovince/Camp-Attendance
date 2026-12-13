@@ -19,25 +19,24 @@ export function SchedulePage({employees, branchIds, today, onChanged, schedules,
   const people = employees.filter(e => e.branchId === branch || weekDates.some(d => assignmentOn(e.id, d, assignments)?.branchId === branch));
   const plan = (id: string, wd: number) => schedules.find(s => s.employeeId === id && s.weekday === wd);
   const statusOf = (id: string, wd: number): ScheduleStatus => leaves.some(l => l.employeeId === id && l.status === 'approved' && covers(l, weekDates[WEEK.indexOf(wd)])) ? 'on_leave' : plan(id, wd)?.status ?? 'unscheduled';
-  const shiftOf = (p: Person) => { const s = schedules.find(x => x.employeeId === p.id && x.status === 'on_duty'); return s ? {start: hhmm(s.start), end: hhmm(s.end)} : defaultShift(p.branchId); };
+  const shiftForDay = (p: Person, wd: number) => { const s = plan(p.id, wd); return s?.status === 'on_duty' ? {start: hhmm(s.start), end: hhmm(s.end)} : defaultShift(p.branchId); };
   const shown = people.filter(p => WEEK.every(wd => !filters[wd] || filters[wd] === 'all' || statusOf(p.id, wd) === filters[wd]));
 
   async function setDay(p: Person, wd: number, status: ScheduleStatus) {
     if (!supabase) return; setBusy(`${p.id}-${wd}`); setError('');
-    const shift = shiftOf(p);
+    const shift = shiftForDay(p, wd);
     const {error} = await supabase.from('employee_schedules').upsert({employee_id: p.id, weekday: wd, status, shift_start: status === 'on_duty' ? shift.start : null, shift_end: status === 'on_duty' ? shift.end : null, updated_at: new Date().toISOString()});
     setBusy(''); if (error) setError(errorText(error)); else onChanged();
   }
-  async function setShift(p: Person, which: 'start' | 'end', value: string) {
-    if (!supabase || !value) return; setBusy(`${p.id}-shift`); setError('');
-    const s = {...shiftOf(p), [which]: value};
-    const days = WEEK.filter(wd => statusOf(p.id, wd) === 'on_duty');
-    const {error} = days.length ? await supabase.from('employee_schedules').upsert(days.map(wd => ({employee_id: p.id, weekday: wd, status: 'on_duty', shift_start: s.start, shift_end: s.end, updated_at: new Date().toISOString()}))) : {error: null};
+  async function setShift(p: Person, wd: number, which: 'start' | 'end', value: string) {
+    if (!supabase || !value) return; const key = `${p.id}-${wd}`; setBusy(key); setError('');
+    const s = {...shiftForDay(p, wd), [which]: value};
+    const {error} = await supabase.from('employee_schedules').upsert({employee_id: p.id, weekday: wd, status: 'on_duty', shift_start: s.start, shift_end: s.end, updated_at: new Date().toISOString()});
     setBusy(''); if (error) setError(errorText(error)); else onChanged();
   }
   async function setAll(wd: number, status: ScheduleStatus) {
     if (!supabase || !people.length) return; setBusy(`all-${wd}`); setError('');
-    const {error} = await supabase.from('employee_schedules').upsert(people.map(p => { const s = shiftOf(p); return {employee_id: p.id, weekday: wd, status, shift_start: status === 'on_duty' ? s.start : null, shift_end: status === 'on_duty' ? s.end : null, updated_at: new Date().toISOString()}; }));
+    const {error} = await supabase.from('employee_schedules').upsert(people.map(p => { const s = shiftForDay(p, wd); return {employee_id: p.id, weekday: wd, status, shift_start: status === 'on_duty' ? s.start : null, shift_end: status === 'on_duty' ? s.end : null, updated_at: new Date().toISOString()}; }));
     setBusy(''); if (error) setError(errorText(error)); else onChanged();
   }
 
@@ -45,18 +44,17 @@ export function SchedulePage({employees, branchIds, today, onChanged, schedules,
     <div className="panelhead"><div><h2>Employee schedule · {branchName(branch)}</h2><p>Each employee has an individual schedule for every day. Week of {fmtDate(monday)}.</p></div>
       <label className="inline-select">Select branch<select value={branch} onChange={e => {setBranch(e.target.value); setFilters({});}}>{branchIds.map(id => <option key={id} value={id}>{branchName(id)}</option>)}</select></label></div>
     {error && <div className="error" role="alert">{error}</div>}
-    <div className="tablewrap"><table className="schedule-table"><thead><tr><th>EMPLOYEE NAME</th><th>SHIFT</th>{WEEK.map((wd, i) => <th key={wd}>{DAY_NAME[wd].toUpperCase()}<small>{fmtDate(weekDates[i]).replace(/, \d{4}$/, '')}</small>
+    <div className="tablewrap"><table className="schedule-table"><thead><tr><th>EMPLOYEE NAME</th>{WEEK.map((wd, i) => <th key={wd}>{DAY_NAME[wd].toUpperCase()}<small>{fmtDate(weekDates[i]).replace(/, \d{4}$/, '')}</small>
       <select aria-label={`Filter ${DAY_NAME[wd]}`} className="day-filter" value={filters[wd] ?? 'all'} onChange={e => setFilters({...filters, [wd]: e.target.value})}><option value="all">All</option>{Object.entries(SCHEDULE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></th>)}</tr></thead>
-      <tbody>{shown.map(p => { const s = shiftOf(p), away = lent(p.id); return <tr key={p.id}>
+      <tbody>{shown.map(p => { const away = lent(p.id); return <tr key={p.id}>
         <td><strong>{p.fullName}</strong><small>{p.position ?? ''}</small>{p.branchId !== branch && <small className="visiting">Assigned from {branchName(p.branchId)}</small>}{p.branchId === branch && away && away.branchId !== branch && <small className="visiting">Assigned to {branchName(away.branchId)} ({fmtDate(away.startDate).replace(/, \d{4}$/, '')} – {fmtDate(away.endDate).replace(/, \d{4}$/, '')})</small>}</td>
-        <td className="shift-cell"><input type="time" aria-label={`${p.fullName} shift start`} value={s.start} disabled={busy === `${p.id}-shift`} onChange={e => void setShift(p, 'start', e.target.value)}/><span>to</span><input type="time" aria-label={`${p.fullName} shift end`} value={s.end} disabled={busy === `${p.id}-shift`} onChange={e => void setShift(p, 'end', e.target.value)}/></td>
-        {WEEK.map((wd, i) => { const st = statusOf(p.id, wd), leave = leaves.find(l => l.employeeId === p.id && l.status === 'approved' && covers(l, weekDates[i])); return <td key={wd}>
+        {WEEK.map((wd, i) => { const st = statusOf(p.id, wd), shift = shiftForDay(p, wd), leave = leaves.find(l => l.employeeId === p.id && l.status === 'approved' && covers(l, weekDates[i])); return <td key={wd}>
           {leave ? <><span className="sched sched-on_leave leave-chip">On Leave</span><small className="leave-tag">{leave.leaveType}</small></>
-            : <select className={`sched sched-${st}`} aria-label={`${p.fullName} ${DAY_NAME[wd]}`} value={st} disabled={busy === `${p.id}-${wd}`} onChange={e => void setDay(p, wd, e.target.value as ScheduleStatus)}>{Object.entries(SCHEDULE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>}</td>; })}
+            : <><select className={`sched sched-${st}`} aria-label={`${p.fullName} ${DAY_NAME[wd]}`} value={st} disabled={busy === `${p.id}-${wd}`} onChange={e => void setDay(p, wd, e.target.value as ScheduleStatus)}>{Object.entries(SCHEDULE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>{st === 'on_duty' && <div className="day-shift"><input type="time" aria-label={`${p.fullName} ${DAY_NAME[wd]} shift start`} value={shift.start} disabled={busy === `${p.id}-${wd}`} onChange={e => void setShift(p, wd, 'start', e.target.value)}/><span>to</span><input type="time" aria-label={`${p.fullName} ${DAY_NAME[wd]} shift end`} value={shift.end} disabled={busy === `${p.id}-${wd}`} onChange={e => void setShift(p, wd, 'end', e.target.value)}/></div>}</>}</td>; })}
       </tr>; })}</tbody>
-      <tfoot><tr><td colSpan={2}><small>Set the whole day for everyone shown</small></td>{WEEK.map(wd => <td key={wd}><select aria-label={`Set all ${DAY_NAME[wd]}`} value="" disabled={busy === `all-${wd}` || !people.length} onChange={e => e.target.value && void setAll(wd, e.target.value as ScheduleStatus)}><option value="">Set all…</option>{Object.entries(SCHEDULE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>)}</tr></tfoot>
+      <tfoot><tr><td><small>Set the whole day for everyone shown</small></td>{WEEK.map(wd => <td key={wd}><select aria-label={`Set all ${DAY_NAME[wd]}`} value="" disabled={busy === `all-${wd}` || !people.length} onChange={e => e.target.value && void setAll(wd, e.target.value as ScheduleStatus)}><option value="">Set all…</option>{Object.entries(SCHEDULE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>)}</tr></tfoot>
     </table>{!shown.length && <div className="empty">No employees match this branch and filter.</div>}</div>
-    <div className="panelfoot"><span>An approved leave overrides the schedule on its dates. Shift times apply to every On Duty day of that employee.</span></div>
+    <div className="panelfoot"><span>Set each weekday's shift separately. The times repeat weekly; an approved leave overrides the schedule on its dates.</span></div>
   </section>;
 }
 

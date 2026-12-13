@@ -71,8 +71,25 @@ void factoryReset() {
 }
 
 void readConsole() {
-  static char command[24];
-  static uint8_t length = 0;
+  static char command[240];
+  static size_t length = 0;
+  auto hexValue = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  auto decodeHex = [&](const char *src, char *dst, size_t maxBytes) -> int {
+    const size_t n = strlen(src);
+    if ((n & 1) || n / 2 > maxBytes) return -1;
+    for (size_t i = 0; i < n / 2; ++i) {
+      const int hi = hexValue(src[i * 2]), lo = hexValue(src[i * 2 + 1]);
+      if (hi < 0 || lo < 0) return -1;
+      dst[i] = (char)((hi << 4) | lo);
+    }
+    dst[n / 2] = '\0';
+    return (int)(n / 2);
+  };
   while (Serial.available()) {
     const char ch = (char)Serial.read();
     if (ch == '\r') continue;
@@ -80,6 +97,33 @@ void readConsole() {
       command[length] = '\0';
       if (strcmp(command, "SD_STATUS") == 0) printSdBackupStatus();
       else if (strcmp(command, "FACTORY_RESET_CONFIRM") == 0) factoryReset();
+      else if (strncmp(command, "WIFI_CONFIG:", 12) == 0) {
+        char *ssidHex = command + 12;
+        char *separator = strchr(ssidHex, ':');
+        if (separator) {
+          *separator++ = '\0';
+          char ssid[33]{}, password[64]{};
+          const int ssidLength = decodeHex(ssidHex, ssid, 32);
+          const int passwordLength = decodeHex(separator, password, 63);
+          if (ssidLength > 0 && (passwordLength == 0 || passwordLength >= 8)) {
+            stationSsid = ssid;
+            stationPassword = password;
+            wifiCredentialsNeedSave = true;
+            credentialsPending = true;
+            if (setupActive) {
+              wifiSetupServer.stop(); wifiSetupDns.stop(); WiFi.softAPdisconnect(true);
+              setupActive = false;
+            }
+            WiFi.disconnect();
+            WiFi.mode(WIFI_STA);
+            WiFi.begin(stationSsid.c_str(), stationPassword.c_str());
+            wifiAttemptStarted = millis();
+            wifiRetryAt = wifiAttemptStarted + WIFI_ATTEMPT_MS;
+            wifiSaveRetryAt = 0;
+            Serial.println("WIFI_CONFIG_RECEIVED; connecting.");
+          } else Serial.println("WIFI_CONFIG_REJECTED; check SSID/password length.");
+        } else Serial.println("WIFI_CONFIG_REJECTED; malformed command.");
+      }
       length = 0;
     } else if (length < sizeof(command) - 1) command[length++] = ch;
     else length = 0;

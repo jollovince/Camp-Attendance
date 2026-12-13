@@ -7,20 +7,16 @@
 
 namespace Clock {
 constexpr time_t VALID_AFTER = 1700000000; // 2023-11-14; anything earlier is "not set"
-volatile bool ntpSynced = false;
 
 inline bool timeValid() { return time(nullptr) >= VALID_AFTER; }
 
-// HTTPS must wait for the first NTP sync: a DNS lookup started while SNTP is still resolving
-// its server trips an lwIP core-lock assert in ESP32 core 3.3.
-inline bool networkTimeReady() { return ntpSynced && timeValid(); }
-
-inline void onNtpSync(struct timeval *) { ntpSynced = true; }
+// A valid epoch is the readiness signal. On a fresh boot the clock starts near 1970, so this
+// remains false until SNTP has actually set wall time; no separate callback flag can get stuck.
+inline bool networkTimeReady() { return timeValid(); }
 
 inline void begin() {
   setenv("TZ", "PHT-8", 1); // Asia/Manila, no daylight saving
   tzset();
-  sntp_set_time_sync_notification_cb(onNtpSync);
 }
 
 inline void poll() {}

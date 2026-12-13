@@ -67,6 +67,9 @@
 .shift-cell { display: flex; align-items: center; gap: 6px; }
 .shift-cell input { font-size: 10px; padding: 5px 6px; width: 96px; }
 .shift-cell span { font-size: 9px; color: var(--brand-muted); }
+.day-shift { display: flex; align-items: center; gap: 4px; margin-top: 7px; }
+.day-shift input { min-width: 0; width: 94px; padding: 5px 4px; font-size: 10px; }
+.day-shift span { color: var(--brand-muted); font-size: 9px; }
 .leave-tag { color: var(--st-leave-fg); font-weight: 600; }
 .schedule-table tfoot td { background: var(--brand-paper); border-bottom: 0; }
 .schedule-table tfoot select { font-size: 10px; padding: 5px 6px; }

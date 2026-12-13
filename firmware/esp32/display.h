@@ -56,10 +56,11 @@ inline void drawIdle() {
   if (now >= 1700000000) {
     struct tm t;
     localtime_r(&now, &t);
-    char hm[6], date[32];
-    strftime(hm, sizeof(hm), "%H:%M", &t);
+    char hm[12], date[32];
+    strftime(hm, sizeof(hm), "%I:%M %p", &t);
+    if (hm[0] == '0') memmove(hm, hm + 1, strlen(hm));
     strftime(date, sizeof(date), "%A, %B %d", &t);
-    centered(hm, 86, 10, INK, PAPER);
+    centered(hm, 96, 9, INK, PAPER);
     centered(date, 186, 3, MUTED, PAPER);
     lastMinute = t.tm_min;
   } else {

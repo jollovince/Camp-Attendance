@@ -63,10 +63,16 @@ bool handleEnrollmentLine(const char *line) {
  return true;
 }
 void pollEnrollment() {
+ static unsigned long nextBlockLog=0;
+ if((long)(millis()-nextBlockLog)>=0) {
+  if(!enrollmentStorageReady) { Serial.println("ENROLLMENT WAIT: local enrollment storage unavailable."); nextBlockLog=millis()+10000; return; }
+  if(WiFi.status()!=WL_CONNECTED) { Serial.println("ENROLLMENT WAIT: ESP32 is not connected to Wi-Fi."); nextBlockLog=millis()+10000; return; }
+  if(!Clock::networkTimeReady()) { Serial.printf("ENROLLMENT WAIT: secure network time not synced (clock=%lu).\n",(unsigned long)time(nullptr)); nextBlockLog=millis()+10000; return; }
+ }
  if(!enrollmentStorageReady || (long)(millis()-nextEnrollmentPoll)<0 || WiFi.status()!=WL_CONNECTED || !Clock::networkTimeReady())return;
  nextEnrollmentPoll=millis()+ENROLLMENT_POLL_MS;
- if(!strlen(INGEST_URL)||strlen(DEVICE_TOKEN)<32)return;
- String endpoint=INGEST_URL;const int slash=endpoint.lastIndexOf('/');if(slash<8||!endpoint.startsWith("https://"))return;
+ if(!strlen(INGEST_URL)||strlen(DEVICE_TOKEN)<32) { Serial.println("ENROLLMENT ERROR: server URL or device token is not configured."); nextEnrollmentPoll=millis()+10000; return; }
+ String endpoint=INGEST_URL;const int slash=endpoint.lastIndexOf('/');if(slash<8||!endpoint.startsWith("https://")) { Serial.println("ENROLLMENT ERROR: server URL must be an HTTPS function URL."); nextEnrollmentPoll=millis()+10000; return; }
  endpoint=endpoint.substring(0,slash+1)+"device-enrollment";
  JsonDocument payload;payload["deviceId"]=DEVICE_ID;
  if(enrollment.job[0]){
@@ -83,7 +89,7 @@ void pollEnrollment() {
  String body;serializeJson(payload,body);
  NetworkClientSecure tls;tls.useBuiltinCACertBundle();tls.setHandshakeTimeout(5);
  HTTPClient http;http.setConnectTimeout(3000);http.setTimeout(3000);
- if(!http.begin(tls,endpoint))return;
+ if(!http.begin(tls,endpoint)) { Serial.println("ENROLLMENT: could not start secure HTTP request; retrying."); nextEnrollmentPoll=millis()+10000; return; }
  http.addHeader("Content-Type","application/json");http.addHeader("Authorization",String("Bearer ")+DEVICE_TOKEN);
  const int code=http.POST(body);String response=code==200?http.getString():"";http.end();
  if(code!=200){Serial.printf("ENROLLMENT: server request failed (HTTP %d); retrying.\n",code);nextEnrollmentPoll=millis()+10000;return;}
@@ -98,11 +104,16 @@ void pollEnrollment() {
    lastEnrollmentCommand=0;firstEnrollmentCommand=0;megaEnrollmentConfirmed=false;nextEnrollmentPoll=0;return;
   }
  }else{
-  if(receipt["job"].isNull())return;
+  if(receipt["job"].isNull()) {
+   static unsigned long lastIdleLog=0;
+   if(!lastIdleLog || millis()-lastIdleLog>=15000) { Serial.printf("ENROLLMENT: server reachable; no queued job for device %s.\n",DEVICE_ID); lastIdleLog=millis(); }
+   return;
+  }
   const String job=receipt["job"].as<String>();if(job.length()!=36)return;
   for(size_t i=0;i<36;i++){char c=job[i];bool dash=i==8||i==13||i==18||i==23;if(dash?c!='-':!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return;}
   EnrollmentState next{};next.version=1;strlcpy(next.job,job.c_str(),sizeof(next.job));strlcpy(next.step,"waiting_for_mega",sizeof(next.step));
   if(!saveEnrollment(next))return;
+  Serial.printf("ENROLLMENT: received job %s from server.\n",job.c_str());
   megaEnrollmentConfirmed=false;firstEnrollmentCommand=0;lastEnrollmentCommand=0;
  }
  if(!enrollment.result && !megaEnrollmentConfirmed && firstEnrollmentCommand && millis()-firstEnrollmentCommand>=30000){

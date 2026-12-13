@@ -68,14 +68,18 @@ void scanAvailableWifi() {
 void showWifiSetup() {
   wifiSetupServer.sendHeader("Cache-Control", "no-store");
   wifiSetupServer.send(200, "text/html", R"HTML(<!doctype html><html><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Camp Wi-Fi setup</title>
-<style>body{font:18px sans-serif;max-width:420px;margin:40px auto;padding:20px}input,button,select{box-sizing:border-box;width:100%;padding:12px;margin:8px 0}</style></head>
-<body><h1>Camp Wi-Fi setup</h1><p>Enter your 2.4 GHz Wi-Fi details. If connection fails, reconnect to this hotspot and try again.</p>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#102a43"><title>Sign in · Camp Setup</title>
+<style>
+:root{color-scheme:light;--ink:#102a43;--muted:#627d98;--line:#d9e2ec;--blue:#1769aa;--bg:#f2f7fb}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:28px 16px;display:grid;place-items:center;background:radial-gradient(ellipse at 15% 0%,#d9efff 0,transparent 42%),var(--bg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink)}
+main{width:min(100%,440px);padding:32px;background:#fff;border:1px solid #e6edf3;border-radius:20px;box-shadow:0 18px 55px #102a4318}.brand{display:flex;align-items:center;gap:12px;margin-bottom:26px}.mark{display:grid;place-items:center;width:44px;height:44px;border-radius:13px;background:#e4f3ff;color:var(--blue);font-size:23px;font-weight:800}.eyebrow{margin:0;color:var(--blue);font-size:12px;font-weight:750;letter-spacing:.12em;text-transform:uppercase}h1{margin:0;font-size:27px;letter-spacing:-.03em}p{color:var(--muted)}.intro{margin:7px 0 22px}.field{display:block;margin:15px 0;color:var(--ink);font-size:14px;font-weight:650}input,button,select{width:100%;min-height:48px;padding:11px 13px;margin-top:7px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);font:inherit}input:focus,select:focus{outline:3px solid #1769aa2c;border-color:var(--blue)}button{border:0;background:var(--blue);color:#fff;font-weight:700;cursor:pointer}button:hover{background:#0e568d}button:disabled{opacity:.6;cursor:wait}.secondary{background:#edf5fb;color:var(--blue)}.secondary:hover{background:#dceefa}#scan-status{min-height:24px;margin:7px 0;color:var(--muted);font-size:14px}.hint{margin:16px 0 0;font-size:13px}.status-link{display:inline-block;margin-top:20px;color:var(--blue);font-size:14px;font-weight:650;text-decoration:none}.status-link:hover{text-decoration:underline}@media(max-width:480px){main{padding:25px 21px;border-radius:16px}}
+</style></head>
+<body><main><div class="brand"><div class="mark" aria-hidden="true">C</div><div><p class="eyebrow">Camp Setup</p><h1>Sign in to Wi-Fi</h1></div></div><p class="intro">Connect this attendance terminal to a 2.4 GHz Wi-Fi network.</p>
 <label>Available Wi-Fi<select id="networks"><option value="">Scanning...</option></select></label>
-<button type="button" id="refresh">Refresh Wi-Fi</button><p id="scan-status" role="status"></p>
-<form action="/connect" method="post"><label>Wi-Fi name<input id="ssid" name="ssid" maxlength="32" required></label>
-<label>Password<input name="password" type="password" maxlength="63"></label><button>Connect and save</button></form>
-<p>For hidden Wi-Fi, enter the name manually.</p><p><a href="/status">Connection status</a></p>
+<button class="secondary" type="button" id="refresh">Refresh networks</button><p id="scan-status" role="status" aria-live="polite"></p>
+<form action="/connect" method="post"><label class="field">Wi-Fi name<input id="ssid" name="ssid" maxlength="32" placeholder="Choose or enter network name" autocomplete="username" required></label>
+<label class="field">Wi-Fi password<input name="password" type="password" maxlength="63" placeholder="Enter Wi-Fi password" autocomplete="current-password"></label><button type="submit">Connect and save</button></form>
+<p class="hint">For a hidden network, enter its name manually. Your credentials are saved on this device.</p><a class="status-link" href="/status">Check connection status →</a></main>
 <script>
 const networks=document.getElementById('networks'),refresh=document.getElementById('refresh'),statusText=document.getElementById('scan-status');
 networks.onchange=()=>{if(networks.value)document.getElementById('ssid').value=networks.value;};
@@ -115,8 +119,16 @@ void beginWifiConnection() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(false);
   wifiSettingsReady = wifiSettings.begin("camp-wifi", false);
-  stationSsid = wifiSettingsReady ? wifiSettings.getString("ssid", WIFI_SSID) : String(WIFI_SSID);
-  stationPassword = wifiSettingsReady ? wifiSettings.getString("password", WIFI_PASSWORD) : String(WIFI_PASSWORD);
+  // Clear credentials that were present before the reset-once marker was introduced.
+  // The marker remains in this Wi-Fi-only namespace, so newly entered credentials persist
+  // across later boots instead of being erased again.
+  if (wifiSettingsReady && !wifiSettings.getBool("reset-v1", false)) {
+    wifiSettings.clear();
+    wifiSettings.putBool("reset-v1", true);
+    Serial.println("Saved Wi-Fi credentials cleared; enter the network again in setup.");
+  }
+  stationSsid = wifiSettingsReady ? wifiSettings.getString("ssid", "") : String("");
+  stationPassword = wifiSettingsReady ? wifiSettings.getString("password", "") : String("");
   SavedWifiCredentials saved{};
   const bool savedConfig = wifiSettingsReady &&
     wifiSettings.getBytesLength("config-v1") == sizeof(saved) &&
@@ -126,10 +138,10 @@ void beginWifiConnection() {
     stationSsid = saved.ssid;
     stationPassword = saved.password;
   }
-  // Migrate legacy settings/default credentials after a successful connection.
-  wifiCredentialsNeedSave = !savedConfig;
-  Serial.println(savedConfig ? "Saved Wi-Fi loaded; reconnecting automatically."
-    : "Trying existing Wi-Fi settings; successful connection will be saved.");
+  wifiCredentialsNeedSave = false;
+  if (savedConfig) Serial.println("Saved Wi-Fi loaded; reconnecting automatically.");
+  else if (stationSsid.isEmpty()) Serial.println("No saved Wi-Fi; starting setup hotspot.");
+  else { wifiCredentialsNeedSave = true; Serial.println("Legacy Wi-Fi loaded; will save after connecting."); }
   if (!wifiSettingsReady) Serial.println("ERROR: Wi-Fi settings storage could not be opened.");
   setupSsid = "Camp-Setup-" + WiFi.macAddress().substring(12);
   setupSsid.replace(":", "");

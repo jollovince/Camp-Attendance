@@ -1,0 +1,10 @@
+.wifi-setup{margin-top:20px}
+.wifi-setup form{max-width:520px}
+.wifi-setup label{display:block;margin:18px 0 8px;color:#53634f;font-size:12px;font-weight:650}
+.wifi-setup input{display:block;width:100%;margin-top:7px;padding:12px;border:1px solid #dfe4d9;border-radius:5px;background:#fff;color:#29382e}
+.wifi-actions{display:flex;gap:10px;align-items:center;margin-top:18px}
+.wifi-actions .primary{margin:0}
+.wifi-note{margin:15px 0 0;padding:11px 13px;border-radius:5px;background:#f2f5ed;color:#64715c;font-size:12px}
+.wifi-log{margin-top:14px;color:#64715c;font-size:12px}
+.wifi-log pre{max-height:220px;overflow:auto;padding:12px;border-radius:5px;background:#202822;color:#e4ece2;font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap}
+@media(max-width:760px){.wifi-actions{align-items:stretch;flex-direction:column}.wifi-actions button{width:100%}}
